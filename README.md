@@ -7,6 +7,7 @@ firmware, calibration, failures, and fixes.
 ## Status
 Early stage: arm assembled, calibration in progress.
 
+
 ## Structure
 - `hardware/` wiring, power, parts list
 - `firmware/` ESP32 code
