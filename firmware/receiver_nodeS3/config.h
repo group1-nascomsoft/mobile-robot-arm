@@ -1,8 +1,6 @@
 #pragma once
 /*
-  config.h  -  every setting for the S3 arm + chassis receiver in one place.
-  The tuned motion constants are copied unchanged from the friend's sketch.
-  New settings are in the sections marked [NEW].
+  config.h  -  every pin and setting for the S3 arm + chassis receiver in one place.
 */
 #include <Arduino.h>
 
@@ -56,27 +54,33 @@
 #define GRIPPER_CLOSED_ANGLE       86.0f
 #define POUR_TARGET_ANGLE          175.0f
 
-// ==================== SERVO SPEEDS ====================
+// ==================== [NEW] SPEEDS (LIQUID HANDLING) ====================
+// Every arm speed below is multiplied by MOTION_SCALE.
+//   1.00 = the original tuning     0.60 = 40% slower everywhere (current)     0.40 = very gentle
+// Change this ONE number to speed the whole robot up or down.
+#define MOTION_SCALE               0.60f
+
 #define SERVO_FRAME_MS             20      // Fixed 50 Hz PCA9685 cadence
-#define SERVO_EMA_ALPHA            0.28f   // Smooths manual start/stop edges
+#define SERVO_EMA_ALPHA            0.20f   // was 0.28: gentler starts and stops on the sticks
 
-#define SMOOTH_WAKE_STEP_DEG       0.40f   // 20.0 deg/s glide
-#define SMOOTH_ALIGN_STEP_DEG      0.40f   // 20.0 deg/s
-#define SMOOTH_LOWER_STEP_DEG      0.30f   // 15.0 deg/s gentle descent
-#define SMOOTH_LIFT_STEP_DEG       0.40f   // 20.0 deg/s controlled lift
-#define SMOOTH_GRIPPER_STEP_DEG    0.60f   // Smooth clamp
-#define SMOOTH_POUR_STEP_DEG       0.22f   // 11.0 deg/s spill-free pour tilt
+#define SMOOTH_WAKE_STEP_DEG       (0.40f * MOTION_SCALE)
+#define SMOOTH_ALIGN_STEP_DEG      (0.40f * MOTION_SCALE)
+#define SMOOTH_LOWER_STEP_DEG      (0.30f * MOTION_SCALE)
+#define SMOOTH_LIFT_STEP_DEG       (0.40f * MOTION_SCALE)
+#define SMOOTH_GRIPPER_STEP_DEG    (0.60f * MOTION_SCALE)
+#define SMOOTH_POUR_STEP_DEG       0.22f   // already slow and tuned spill-free: not scaled
 
-#define LIFT_JOINT_MAX_SPEED       0.45f   // 22.5 deg/s max on Shoulder & Elbow
-#define WRIST_JOINT_MAX_SPEED      0.55f   // 27.5 deg/s max on Base, Wrist & Gripper
+#define LIFT_JOINT_MAX_SPEED       (0.45f * MOTION_SCALE)   // manual Shoulder & Elbow
+#define WRIST_JOINT_MAX_SPEED      (0.55f * MOTION_SCALE)   // manual Base, Wrist & Gripper
 
 #define PICK_GRAB_HOLD_TIME_MS     700
 #define PICK_TIMEOUT_HOLD_TIME_MS  2000
 #define POUR_HOLD_TIME_MS          3500
 
-// ==================== 4WD DRIVE PWM & DEADZONES ====================
-#define DRIVE_MIN_PWM              135     // Breakaway floor
-#define DRIVE_MAX_PWM              255
+// ==================== 4WD DRIVE ====================
+#define DRIVE_MIN_PWM              135     // Breakaway floor (the wheels do not turn below this)
+#define DRIVE_MAX_PWM              190     // [NEW] was 255. Lower = slower top speed while carrying liquid
+#define DRIVE_SLEW_PER_FRAME       8       // [NEW] wheel speed changes at most this much per 20 ms (no sudden jolts)
 #define JOY_DEADZONE_LOW           1848    // Matches sender centered deadband
 #define JOY_DEADZONE_HIGH          2248
 #define JOY_STEER_DEADZONE_LOW     1798
@@ -92,17 +96,19 @@
 #define PIN_IN4            11  // Right reverse
 #define PIN_ENB            12  // Right bank PWM speed
 
-// ==================== [NEW] ESP32-CAM LINK ====================
-// The camera sends one text line per frame:  $R,found,ex,ey,area10,seq,locked,ratio*XX
-//   ex, ey : thousandths of the half-frame from the GRASP POINT (ex > 0: target right of it, ey > 0: below it)
-//   ratio  : target size as % of its size at the grasp point (100 = grasp distance)
+// ==================== ESP32-CAM LINK ====================
+// The camera sends one text line per frame:  $R,found,ex,ey,area10,seq,locked,ratio,dz*XX
+//   ex, ey : thousandths of the half-frame from the gripper MOUTH (ex > 0: target right of it, ey > 0: below it)
+//   ratio  : percent, 100 = target at closing depth
+//   dz     : millimetres still to travel to closing depth (9999 = camera not calibrated)
 #define CAM_SERIAL               Serial1
 #define CAM_UART_RX_PIN          18      // <- ESP32-CAM GPIO 14 (TX)
 #define CAM_UART_TX_PIN          17      // unused, but UART setup needs a TX pin named
 #define CAM_UART_BAUD            115200
 #define CAM_DATA_TIMEOUT_MS      400     // camera data older than this = object lost
+#define CAM_DZ_UNKNOWN           9999    // the camera's "not calibrated" marker
 
-// Idle base centering (arm mode only, wrist roll near neutral)
+// Base centring (used inside auto mode only)
 #define CAM_BASE_DIR             (-1)    // flip to 1 if the base turns AWAY from the object
 #define CAM_BASE_MIN_DEG         20.0f
 #define CAM_BASE_MAX_DEG         160.0f
@@ -111,17 +117,25 @@
 #define CAM_CENTER_MSGS          5       // consecutive camera lines needed to call it centred
 #define CAM_KP_DEG_PER_PERMILLE  0.004f  // proportional gain
 #define CAM_MAX_MSG_STEP_DEG     1.0f    // max correction per camera line
-#define CAM_TRACK_STEP_DEG       0.40f   // 20 deg/s, same gentle speed as the macros
-#define CAM_LOST_RESET_MS        5000    // object gone this long -> base home goes back to 90
-#define CAM_DEFAULT_BASE_DEG     90.0f
-#define CAM_ROLL_NEUTRAL_TOL_DEG 8.0f    // the image rotates with wrist roll, so only track near neutral
+#define CAM_TRACK_STEP_DEG       (0.40f * MOTION_SCALE)   // base turning speed while centring
 
-// ==================== [NEW] VISION-GUIDED PICK ("stop and look") ====================
+// ==================== [NEW] AUTO MODE (Button A, arm mode only) ====================
+// Flow: level the gripper -> search (sweep the base) -> centre -> lower in small steps -> close -> lift -> MANUAL
+#define SEARCH_MIN_DEG           30.0f   // base sweep limits
+#define SEARCH_MAX_DEG           150.0f
+#define AUTO_SEARCH_STEP_DEG     0.20f   // 10 deg/s sweep: slow enough for the camera to catch up
+#define SEARCH_FOUND_MSGS        3       // consecutive "found" lines before the sweep stops
+#define SEARCH_MAX_LEGS          2       // limit-to-limit passes before giving up (2 = whole range once)
+#define AUTO_CENTER_TIMEOUT_MS   8000    // centring must finish within this
+#define AUTO_TOTAL_TIMEOUT_MS    90000   // whole auto run, then retreat
+
+// ==================== VISION-GUIDED PICK ("stop and look") ====================
 #define CAM_LOCK_MSGS            3       // consecutive fresh "locked" lines needed before the gripper closes
-#define CAM_STOP_RATIO           90      // stop descending when the target looks 90% of its grasp size
+#define CAM_STOP_DZ_MM           8       // calibrated: stop descending / allow closing when this close to closing depth
+#define CAM_STOP_RATIO           90      // uncalibrated fallback: same idea using the size ratio (percent)
 #define PICK_BURST_MS            350     // move for this long...
 #define PICK_LOOK_MIN_MS         250     // ...then stand still at least this long
 #define PICK_LOOK_MAX_MS         900     // a look with no fresh line this long counts as "target not seen"
 #define CAM_SETTLE_MS            150     // only trust camera lines that arrive this long after the motion stopped
-#define PICK_LOST_RETREAT_MS     1500    // target unseen this long during the descent -> retreat
-#define PICK_STALL_MS            3000    // target big enough and centred but never locking this long -> retreat
+#define PICK_LOST_RETREAT_MS     1500    // target unseen this long during centring/descent -> retreat or search again
+#define PICK_STALL_MS            3000    // target close enough and centred but never locking this long -> retreat

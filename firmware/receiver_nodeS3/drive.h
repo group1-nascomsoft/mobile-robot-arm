@@ -1,11 +1,11 @@
 #pragma once
 /*
-  drive.h  -  4WD chassis through the L298N. The driving maths is the friend's tested code.
+  drive.h  -  4WD chassis through the L298N.
   driveMotors(2048, 2048) means "sticks centred" = stop.
 */
 #include "robot_state.h"
 
-void driveMotors(int joyY, int joyX) {
+void driveMotors(int joyY, int joyX, bool ramp = true) {
   int speedForward = 0;
   int speedTurn = 0;
 
@@ -27,6 +27,13 @@ void driveMotors(int joyY, int joyX) {
   // Enforce clean zero inside the deadband
   if (abs(leftMotor) < 30)  leftMotor = 0;
   if (abs(rightMotor) < 30) rightMotor = 0;
+
+  // Gentle wheel speed changes (liquid on board): move toward the wanted speed a little per call.
+  // stopMotors() skips the ramp, so failsafe and E-stop still stop at once.
+  if (ramp) {
+    leftMotor  = currentLeftPWM  + constrain(leftMotor  - currentLeftPWM,  -DRIVE_SLEW_PER_FRAME, DRIVE_SLEW_PER_FRAME);
+    rightMotor = currentRightPWM + constrain(rightMotor - currentRightPWM, -DRIVE_SLEW_PER_FRAME, DRIVE_SLEW_PER_FRAME);
+  }
 
   currentLeftPWM  = leftMotor;
   currentRightPWM = rightMotor;
@@ -62,7 +69,7 @@ void driveMotors(int joyY, int joyX) {
   }
 }
 
-void stopMotors() { driveMotors(2048, 2048); }
+void stopMotors() { driveMotors(2048, 2048, false); }   // immediate, no ramp
 
 void driveInit() {                        // set the pins, then make sure the wheels are stopped
   pinMode(PIN_IN1, OUTPUT);

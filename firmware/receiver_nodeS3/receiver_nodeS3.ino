@@ -1,20 +1,22 @@
 /*
   s3_arm_receiver.ino  -  ESP32-S3: receives the joystick controller over ESP-NOW and runs the
   6-DOF arm (through the PCA9685) and the 4WD chassis (through the L298N). Reads the ESP32-CAM
-  over UART and uses it to centre on, approach, and lock onto a red target.
+  over UART. The robot starts in MANUAL; Button A starts AUTO MODE (search, centre, pick).
 
   Files in this folder (keep them together; they are included once, in this order):
     config.h        every pin and setting (tuned motion constants unchanged)
     robot_state.h   shared data and small math helpers
     pca9685.h       servo driver
     drive.h         wheel driver
-    camera_link.h   camera line parser, lock/fresh helpers, idle base centering
-    macros.h        safe wake, vision-guided pick, pour, E-stop
+    camera_link.h   camera line parser and lock/fresh helpers (receive only, moves nothing)
+    macros.h        safe wake, auto mode (search/centre/pick), manual pour, E-stop
 
   Controls (as coded):
     Drive mode: left stick = drive (Y) / turn (X), right stick = gripper (Y) / wrist roll (X)
     Arm mode:   left stick = elbow (Y) / base (X),  right stick = shoulder (Y) / wrist pitch (X)
-    Button A = pick (ARM mode only), Button B = pour (ARM mode only), Button C = E-stop
+    Button A = AUTO search-and-pick (ARM mode only; press again or move a stick to cancel)
+    Button B = pour (ARM mode only), Button C = E-stop
+    After auto mode finishes (or fails) control returns to MANUAL.
 
   Safety rules built in:
     * wheels are stopped whenever a macro or the wake sequence is running
@@ -126,14 +128,15 @@ void loop() {
 
     char buf[240];
     snprintf(buf, sizeof(buf),
-             "[RX LIVE] Link:%-12s | Rate:%4.1f | Mode:%-5s | St:%2d | L:%4d R:%4d | B:%.0f S:%.0f E:%.0f WP:%.0f WR:%.0f G:%.0f | I2Cerr:%lu\n",
+             "[RX LIVE] Link:%-12s | Rate:%4.1f | Mode:%-5s | %-9s | L:%4d R:%4d | B:%.0f S:%.0f E:%.0f WP:%.0f WR:%.0f G:%.0f | I2Cerr:%lu | Cam:%s\n",
              isRxConnected ? "CONNECTED" : "DISCONNECTED",
              pktRate,
              pkt.modeArm ? "ARM" : "DRIVE",
-             (int)currentMacroState,
+             macroName(currentMacroState),
              currentLeftPWM, currentRightPWM,
              angleBase, angleShoulder, angleElbow, angleWristP, angleWristR, angleGripper,
-             (unsigned long)i2cErrorCount);
+             (unsigned long)i2cErrorCount,
+             camLinkAlive(now) ? (camFound ? (camCalibrated() ? "SEES(cal)" : "SEES") : "alive") : "none");
     logPrint(buf);
   }
 
@@ -147,7 +150,7 @@ void loop() {
 
   // ---- E-stop button ----
   if (pkt.btnC != 0) {
-    handleMacros(pkt.modeArm != 0, pkt.btnA != 0, pkt.btnB != 0, true, false, now);
+    handleMacros(pkt.modeArm != 0, pkt.btnA != 0, pkt.btnB != 0, true, false, false, now);
     delay(2);
     return;
   }
@@ -167,8 +170,11 @@ void loop() {
   bool rxActive = (pkt.joyRX > JOY_DEADZONE_HIGH || pkt.joyRX < JOY_DEADZONE_LOW);
   bool armRequested = (!pkt.modeArm && !armEngaged && (ryActive || rxActive));
 
-  handleMacros(pkt.modeArm != 0, pkt.btnA != 0, pkt.btnB != 0, false, armRequested, now);
-  camAutoCenterBase(pkt, now);
+  // Any stick movement in arm mode cancels auto mode (and stops it from starting with a stick deflected)
+  bool stickActive = pkt.modeArm && (stickOut(pkt.joyLY) || stickOut(pkt.joyLX) ||
+                                     stickOut(pkt.joyRY) || stickOut(pkt.joyRX));
+
+  handleMacros(pkt.modeArm != 0, pkt.btnA != 0, pkt.btnB != 0, false, armRequested, stickActive, now);
 
   // Wheels never move while a macro or the wake sequence is running
   if (currentMacroState != IDLE) {

@@ -1,15 +1,22 @@
 #pragma once
 /*
-  macros.h  -  safe wake, vision-guided pick-up, liquid pour, E-stop.
+  macros.h  -  safe wake, AUTO MODE (Button A), manual pour (Button B), E-stop.
 
-  Changes from the friend's version:
-    * A and B work in ARM mode only, and the wheels are stopped whenever a macro runs.
-    * The arm wakes (safe wake sequence) before ANY arm movement, including right-stick use in drive mode.
-    * PICK_LOWER is "stop and look": move a little, stand still, read a fresh camera line, decide.
-      The gripper closes only after several fresh "locked" lines in a row (not a single pin reading).
-    * The base returns to baseHomeDeg (a variable), not through a redefined constant.
-    * abortMacroHold() lets the main loop stop a macro safely when the controller link drops.
-  The tuned motion constants and the order of the motions are unchanged.
+  The robot starts in MANUAL. The camera never moves anything by itself.
+
+  AUTO MODE, started with Button A (arm mode only, sticks centred, camera alive):
+      PICK_ALIGN   level the gripper, open it (existing tuned pose)
+      AUTO_SEARCH  sweep the base between SEARCH_MIN_DEG and SEARCH_MAX_DEG until the red target is seen
+                   (skipped if the target is already in view)
+      AUTO_CENTER  turn the base until the target is centred on the gripper mouth
+      PICK_LOWER   "stop and look": move a little, stand still, read a fresh camera line, decide
+      PICK_GRAB    close the gripper, only after several fresh "locked" lines at closing depth
+      PICK_LIFT_*  lift to the level pour-ready pose, then hand control back to MANUAL
+      PICK_TIMEOUT_*  if anything fails: lift back to rest and hand control back to MANUAL
+  Cancel at any time: press A again, move any stick, flip to drive mode, or press C (E-stop).
+
+  Other rules built in: wheels stop whenever a macro runs, the arm wakes through the safe sequence
+  before ANY arm movement, and abortMacroHold() lets the main loop stop a macro if the controller link drops.
 */
 #include "robot_state.h"
 #include "pca9685.h"
@@ -31,7 +38,29 @@ void abortMacroHold() {
   }
 }
 
-void handleMacros(bool modeArm, bool btnA, bool btnB, bool btnC, bool armRequested, unsigned long now) {
+// Start centring the base on the target
+void startCenter(unsigned long now) {
+  autoCenterStart = now;
+  autoLostStart = 0;
+  autoSeenMsgs = camLinesOk;
+  autoCenterCount = 0;
+  autoCentered = false;
+  autoBaseTarget = angleBase;
+  currentMacroState = AUTO_CENTER;
+}
+
+// Start the stop-and-look descent (looks first, before moving down)
+void startLower(unsigned long now) {
+  lowerPhase = LOWER_LOOK;
+  lowerPhaseStart = now;
+  lowerLostStart = 0;
+  lowerStallStart = 0;
+  lowerMoveDown = false;
+  lowerBaseTrim = false;
+  currentMacroState = PICK_LOWER;
+}
+
+void handleMacros(bool modeArm, bool btnA, bool btnB, bool btnC, bool armRequested, bool stickActive, unsigned long now) {
   if (btnC) {
     currentMacroState = E_STOPPED;
     stopMotors();
@@ -47,6 +76,17 @@ void handleMacros(bool modeArm, bool btnA, bool btnB, bool btnC, bool armRequest
   bool triggerB = (btnB && !prevBtnB);
   prevBtnA = btnA;
   prevBtnB = btnB;
+
+  // ---- Cancel auto mode: A again, any stick, or leaving arm mode. Manual resumes, the arm holds its pose. ----
+  if (isAutoState(currentMacroState) && (triggerA || stickActive || !modeArm)) {
+    char buf[96];
+    snprintf(buf, sizeof(buf), "[AUTO] Cancelled (%s). Manual control, holding position.\n",
+             triggerA ? "Button A pressed" : (!modeArm ? "mode switched" : "stick moved"));
+    logPrint(buf);
+    currentMacroState = IDLE;
+    syncManualTargetsToAngles();
+    return;
+  }
 
   if (!modeArm && (triggerA || triggerB)) {
     logPrint("[MACRO] Buttons A and B work in ARM mode only.\n");
@@ -96,9 +136,17 @@ void handleMacros(bool modeArm, bool btnA, bool btnB, bool btnC, bool armRequest
 
     case IDLE:
       if (triggerA) {
-        stopMotors();
-        logPrint("\n[MACRO A] Extending & leveling gripper horizontally for pickup...\n");
-        currentMacroState = PICK_ALIGN;
+        if (!camLinkAlive(now)) {
+          logPrint("[AUTO] Camera not responding. Auto mode not started.\n");
+        } else if (stickActive) {
+          logPrint("[AUTO] Centre the sticks, then press A.\n");
+        } else {
+          stopMotors();
+          baseHomeDeg = angleBase;                   // the base returns here if auto mode gives up
+          autoStartTime = now;
+          logPrint("\n[AUTO] Started. Levelling the gripper, then searching for the red target...\n");
+          currentMacroState = PICK_ALIGN;
+        }
       } else if (triggerB) {
         stopMotors();
         logPrint("\n[MACRO B] Starting liquid pour...\n");
@@ -120,14 +168,85 @@ void handleMacros(bool modeArm, bool btnA, bool btnB, bool btnC, bool armRequest
       if (angleBase == baseHomeDeg && angleShoulder == PICK_ALIGN_SHOULDER &&
           angleElbow == PICK_ALIGN_ELBOW && fabsf(angleWristP - targetWristPitch) < 0.1f &&
           angleWristR == READY_WRIST_R_DEG && angleGripper == GRIPPER_OPEN_ANGLE) {
-        logPrint("[MACRO A] Lowering in small steps, looking after each one...\n");
-        lowerPhase = LOWER_LOOK;                 // start by looking, before moving down
-        lowerPhaseStart = now;
-        lowerLostStart = 0;
-        lowerStallStart = 0;
-        lowerMoveDown = false;
-        lowerBaseTrim = false;
-        currentMacroState = PICK_LOWER;
+        searchLegs = 0;
+        // sweep to the NEARER limit first, then across to the other one
+        searchDir = ((angleBase - SEARCH_MIN_DEG) <= (SEARCH_MAX_DEG - angleBase)) ? -1 : 1;
+        if (camFresh(now) && camFoundStreak >= SEARCH_FOUND_MSGS) {
+          logPrint("[AUTO] Target already in view. Centring...\n");
+          startCenter(now);
+        } else {
+          logPrint("[AUTO] Searching: sweeping the base...\n");
+          currentMacroState = AUTO_SEARCH;
+        }
+      }
+      break;
+    }
+
+    case AUTO_SEARCH: {
+      if (now - autoStartTime > AUTO_TOTAL_TIMEOUT_MS) {
+        pickRetreat("[AUTO] Time limit reached. Lifting to rest...\n", now);
+        break;
+      }
+      if (camFresh(now) && camFoundStreak >= SEARCH_FOUND_MSGS) {
+        logPrint("[AUTO] Target found. Centring...\n");
+        startCenter(now);
+        break;
+      }
+      float limit = (searchDir > 0) ? SEARCH_MAX_DEG : SEARCH_MIN_DEG;
+      angleBase = approachAngle(angleBase, limit, AUTO_SEARCH_STEP_DEG);
+      pcaSetServoAngle(CH_SERVO_BASE, angleBase);
+      syncManualTargetsToAngles();
+      if (angleBase == limit) {                        // reached a sweep limit
+        searchLegs++;
+        if (searchLegs >= SEARCH_MAX_LEGS) {
+          pickRetreat("[AUTO] Target not found anywhere in the sweep. Lifting to rest...\n", now);
+          break;
+        }
+        searchDir = -searchDir;                        // sweep back the other way
+      }
+      break;
+    }
+
+    case AUTO_CENTER: {
+      if (now - autoStartTime > AUTO_TOTAL_TIMEOUT_MS) {
+        pickRetreat("[AUTO] Time limit reached. Lifting to rest...\n", now);
+        break;
+      }
+      if (now - autoCenterStart > AUTO_CENTER_TIMEOUT_MS) {
+        pickRetreat("[AUTO] Could not centre on the target. Lifting to rest...\n", now);
+        break;
+      }
+      if (!camFresh(now)) {                            // target not visible right now
+        if (autoLostStart == 0) autoLostStart = now;
+        if (now - autoLostStart >= PICK_LOST_RETREAT_MS) {
+          logPrint("[AUTO] Target lost while centring. Searching again...\n");
+          autoLostStart = 0;
+          currentMacroState = AUTO_SEARCH;
+        }
+        break;
+      }
+      autoLostStart = 0;
+
+      if (camLinesOk != autoSeenMsgs) {                // a new camera line since the last look
+        autoSeenMsgs = camLinesOk;
+        int limit = autoCentered ? CAM_CENTER_EXIT : CAM_CENTER_ENTER;
+        if (abs(camEx) <= limit) {
+          autoBaseTarget = angleBase;
+          if (autoCenterCount < 250) autoCenterCount++;
+        } else {
+          autoCenterCount = 0;
+          autoBaseTarget = constrain(angleBase + camBaseStepFromEx(camEx), CAM_BASE_MIN_DEG, CAM_BASE_MAX_DEG);
+        }
+        autoCentered = (autoCenterCount >= CAM_CENTER_MSGS);
+      }
+      angleBase = approachAngle(angleBase, autoBaseTarget, CAM_TRACK_STEP_DEG);
+      pcaSetServoAngle(CH_SERVO_BASE, angleBase);
+      syncManualTargetsToAngles();
+
+      if (autoCentered) {
+        logPrint("[AUTO] Centred. Lowering in small steps, looking after each one...\n");
+        baseHomeDeg = angleBase;                       // keep this base angle for the lift and any retreat
+        startLower(now);
       }
       break;
     }
@@ -150,7 +269,7 @@ void handleMacros(bool modeArm, bool btnA, bool btnB, bool btnC, bool armRequest
         syncManualTargetsToAngles();
 
         if (lowerMoveDown && angleShoulder == PICK_LOW_SHOULDER && angleElbow == PICK_LOW_ELBOW) {
-          pickRetreat("[MACRO A TIMEOUT] Reached the bottom without a lock. Lifting to rest...\n", now);
+          pickRetreat("[AUTO] Reached the bottom without a lock. Lifting to rest...\n", now);
           break;
         }
         if (now - lowerPhaseStart >= PICK_BURST_MS) {
@@ -159,13 +278,17 @@ void handleMacros(bool modeArm, bool btnA, bool btnB, bool btnC, bool armRequest
         }
       } else {
         // ---- LOOK: stand still, wait for a camera line that arrived after the motion stopped ----
+        if (now - autoStartTime > AUTO_TOTAL_TIMEOUT_MS) {
+          pickRetreat("[AUTO] Time limit reached. Lifting to rest...\n", now);
+          break;
+        }
         bool seenAfterStop = camFresh(now) && (camLastMsgTime >= lowerPhaseStart + CAM_SETTLE_MS);
 
         if (!seenAfterStop) {
           if (now - lowerPhaseStart >= PICK_LOOK_MAX_MS) {       // this look found nothing usable
             if (lowerLostStart == 0) lowerLostStart = now;
             if (now - lowerLostStart >= PICK_LOST_RETREAT_MS) {
-              pickRetreat("[MACRO A] Target not seen. Lifting to rest...\n", now);
+              pickRetreat("[AUTO] Target not seen. Lifting to rest...\n", now);
               break;
             }
             lowerPhaseStart = now;                               // look again, standing still
@@ -175,12 +298,13 @@ void handleMacros(bool modeArm, bool btnA, bool btnB, bool btnC, bool armRequest
         if (now - lowerPhaseStart < PICK_LOOK_MIN_MS) break;     // stand still a little longer
 
         lowerLostStart = 0;
+        bool closeEnough = camAtClosingDepth();
 
-        // 1. Locked for several fresh lines in a row AND the target looks at least CAM_STOP_RATIO % of its
-        //    grasp size? Then close the gripper. (The camera's own size window is wider than this, so the
-        //    size check here stops the gripper closing while the target is still too far away.)
-        if (camLockStable >= CAM_LOCK_MSGS && camRatio >= CAM_STOP_RATIO) {
-          logPrint("[CAM] Target locked at the grasp point! Clamping smoothly to 86 deg...\n");
+        // 1. Locked for several fresh lines in a row AND at closing depth? Then close the gripper.
+        //    (The camera's own window is wider than the S3's depth check, so the check here stops the
+        //    gripper closing while the target is still too far away.)
+        if (camLockStable >= CAM_LOCK_MSGS && closeEnough) {
+          logPrint("[AUTO] Target locked at the gripper mouth! Clamping smoothly...\n");
           baseHomeDeg = angleBase;                               // keep the trimmed base angle while carrying
           pourStartTime = now;
           currentMacroState = PICK_GRAB;
@@ -188,19 +312,18 @@ void handleMacros(bool modeArm, bool btnA, bool btnB, bool btnC, bool armRequest
         }
 
         // 2. Otherwise decide the next burst: trim sideways and/or keep descending
-        bool needTrim    = (abs(camEx) > CAM_CENTER_ENTER);
-        bool sizeReached = (camRatio >= CAM_STOP_RATIO);
-        lowerMoveDown = !sizeReached;
+        bool needTrim = (abs(camEx) > CAM_CENTER_ENTER);
+        lowerMoveDown = !closeEnough;
         lowerBaseTrim = needTrim;
         if (needTrim) {
           lowerBaseTarget = constrain(angleBase + camBaseStepFromEx(camEx), CAM_BASE_MIN_DEG, CAM_BASE_MAX_DEG);
         }
 
         if (!lowerMoveDown && !lowerBaseTrim) {
-          // big enough and centred sideways, but the camera does not say locked (for example the height is off)
+          // at closing depth and centred sideways, but the camera does not say locked (for example the height is off)
           if (lowerStallStart == 0) lowerStallStart = now;
           if (now - lowerStallStart >= PICK_STALL_MS) {
-            pickRetreat("[MACRO A] Target in view but never locked. Lifting to rest...\n", now);
+            pickRetreat("[AUTO] Target in view but never locked. Lifting to rest...\n", now);
             break;
           }
           lowerPhaseStart = now;                                 // nothing to correct: keep looking
@@ -226,7 +349,7 @@ void handleMacros(bool modeArm, bool btnA, bool btnB, bool btnC, bool armRequest
         pcaSetServoAngle(CH_SERVO_GRIPPER, angleGripper);
         pourStartTime = now;
       } else if (now - pourStartTime >= PICK_GRAB_HOLD_TIME_MS) {
-        logPrint("[MACRO A] Stage 1 Lift: Raising Elbow smoothly...\n");
+        logPrint("[AUTO] Stage 1 Lift: Raising Elbow smoothly...\n");
         currentMacroState = PICK_LIFT_ELBOW;
       }
       break;
@@ -239,7 +362,7 @@ void handleMacros(bool modeArm, bool btnA, bool btnB, bool btnC, bool armRequest
       pcaSetServoAngle(CH_SERVO_WRIST_P, angleWristP);
 
       if (angleElbow == POUR_READY_ELBOW) {
-        logPrint("[MACRO A] Stage 2 Lift: Raising Shoulder smoothly...\n");
+        logPrint("[AUTO] Stage 2 Lift: Raising Shoulder smoothly...\n");
         currentMacroState = PICK_LIFT_SHOULDER;
       }
       break;
@@ -257,7 +380,7 @@ void handleMacros(bool modeArm, bool btnA, bool btnB, bool btnC, bool armRequest
       pcaSetServoAngle(CH_SERVO_WRIST_R, angleWristR);
 
       if (angleShoulder == POUR_READY_SHOULDER && angleBase == baseHomeDeg) {
-        logPrint("[MACRO A COMPLETE] Beaker held level at POUR-READY height!\n");
+        logPrint("[AUTO COMPLETE] Beaker held level at POUR-READY height. MANUAL control.\n");
         currentMacroState = IDLE;
       }
       break;
@@ -289,6 +412,7 @@ void handleMacros(bool modeArm, bool btnA, bool btnB, bool btnC, bool armRequest
 
       if (angleShoulder == READY_SHOULDER_DEG && angleBase == baseHomeDeg &&
           angleGripper == GRIPPER_REST_ANGLE) {
+        logPrint("[AUTO] Back at rest. MANUAL control.\n");
         currentMacroState = IDLE;
       }
       break;

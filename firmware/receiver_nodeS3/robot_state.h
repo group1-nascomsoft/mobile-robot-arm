@@ -29,7 +29,7 @@ volatile uint32_t staleDroppedCount = 0;
 
 // Base angle the arm returns to after macros. It follows the object the camera centred on,
 // and falls back to 90 when the object has been gone for a while. (Replaces the old #undef trick.)
-float baseHomeDeg = CAM_DEFAULT_BASE_DEG;
+float baseHomeDeg = READY_BASE_DEG;
 
 // Actual smoothed joint angles sent to the PCA9685
 float angleBase     = READY_BASE_DEG;
@@ -55,7 +55,10 @@ enum MacroState {
   IDLE,
   SAFE_WAKE_HOLD_UPRIGHT,
   SAFE_WAKE_GLIDE_REST,
+  // ---- auto mode (Button A): PICK_ALIGN ... PICK_TIMEOUT_SHOULDER, in this order ----
   PICK_ALIGN,
+  AUTO_SEARCH,
+  AUTO_CENTER,
   PICK_LOWER,
   PICK_GRAB,
   PICK_LIFT_ELBOW,
@@ -63,12 +66,24 @@ enum MacroState {
   PICK_TIMEOUT_WAIT,
   PICK_TIMEOUT_ELBOW,
   PICK_TIMEOUT_SHOULDER,
+  // ---- manual pour (Button B) ----
   POUR_TILT_DOWN,
   POUR_HOLD,
   POUR_TILT_UP,
   E_STOPPED
 };
 MacroState currentMacroState = IDLE;
+
+// ---- auto-mode search and centring ----
+int   searchDir = -1;                // -1 = sweeping toward SEARCH_MIN_DEG, +1 = toward SEARCH_MAX_DEG
+int   searchLegs = 0;                // limit-to-limit passes done
+unsigned long autoStartTime = 0;
+unsigned long autoCenterStart = 0;
+unsigned long autoLostStart = 0;     // when the target was first unseen while centring (0 = seen)
+uint32_t autoSeenMsgs = 0;           // camera line counter value already used for centring
+int   autoCenterCount = 0;
+bool  autoCentered = false;
+float autoBaseTarget = READY_BASE_DEG;
 
 // Inside PICK_LOWER the arm alternates between moving a little and standing still to look
 enum LowerPhase { LOWER_LOOK, LOWER_MOVE };
@@ -78,7 +93,7 @@ unsigned long lowerLostStart = 0;    // when the target was first unseen (0 = se
 unsigned long lowerStallStart = 0;   // when "big enough and centred but not locked" began (0 = no)
 bool  lowerMoveDown = false;         // this burst moves shoulder + elbow down
 bool  lowerBaseTrim = false;         // this burst trims the base sideways
-float lowerBaseTarget = CAM_DEFAULT_BASE_DEG;
+float lowerBaseTarget = READY_BASE_DEG;
 
 bool prevBtnA = false;
 bool prevBtnB = false;
@@ -92,6 +107,33 @@ unsigned long timeoutStartTime = 0;
 unsigned long lastMonitorTime = 0;
 
 // ==================== Helpers ====================
+bool isAutoState(MacroState st) { return st >= PICK_ALIGN && st <= PICK_TIMEOUT_SHOULDER; }
+
+const char *macroName(MacroState st) {
+  switch (st) {
+    case IDLE: return "MANUAL";
+    case SAFE_WAKE_HOLD_UPRIGHT: return "WAKE1";
+    case SAFE_WAKE_GLIDE_REST: return "WAKE2";
+    case PICK_ALIGN: return "A-LEVEL";
+    case AUTO_SEARCH: return "A-SEARCH";
+    case AUTO_CENTER: return "A-CENTRE";
+    case PICK_LOWER: return "A-LOWER";
+    case PICK_GRAB: return "A-GRAB";
+    case PICK_LIFT_ELBOW: return "A-LIFT1";
+    case PICK_LIFT_SHOULDER: return "A-LIFT2";
+    case PICK_TIMEOUT_WAIT: return "A-RETREAT";
+    case PICK_TIMEOUT_ELBOW: return "A-RETREAT";
+    case PICK_TIMEOUT_SHOULDER: return "A-RETREAT";
+    case POUR_TILT_DOWN: return "B-TILT";
+    case POUR_HOLD: return "B-HOLD";
+    case POUR_TILT_UP: return "B-UNTILT";
+    case E_STOPPED: return "E-STOP";
+  }
+  return "?";
+}
+
+bool stickOut(int v) { return v > JOY_DEADZONE_HIGH || v < JOY_DEADZONE_LOW; }
+
 void logPrint(const char *msg) {
   if (Serial.availableForWrite() >= (int)strlen(msg)) {
     Serial.print(msg);
