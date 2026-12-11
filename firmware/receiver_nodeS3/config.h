@@ -79,13 +79,13 @@
 
 // ==================== 4WD DRIVE ====================
 #define DRIVE_MIN_PWM              135     // Breakaway floor (the wheels do not turn below this)
-#define DRIVE_MAX_PWM              190     // [NEW] was 255. Lower = slower top speed while carrying liquid
+#define DRIVE_MAX_PWM              150     // [NEW] was 255. Lower = slower top speed while carrying liquid
 #define DRIVE_SLEW_PER_FRAME       8       // [NEW] wheel speed changes at most this much per 20 ms (no sudden jolts)
 #define JOY_DEADZONE_LOW           1848    // Matches sender centered deadband
 #define JOY_DEADZONE_HIGH          2248
 #define JOY_STEER_DEADZONE_LOW     1798
 #define JOY_STEER_DEADZONE_HIGH    2298
-#define FAILSAFE_TIMEOUT_MS        450
+#define FAILSAFE_TIMEOUT_MS        800
 
 // ==================== L298N MOTOR PINS ====================
 #define PIN_ENA            21  // Left bank PWM speed
