@@ -311,8 +311,8 @@ static const char INDEX_HTML[] = R"rawliteral(
 <meta name='viewport' content='width=device-width,initial-scale=1'>
 <style>
 body{margin:0;font-family:sans-serif;background:#111;color:#eee}
-#wrap{position:relative;background:#000;width:100%}
-#s{width:100%;display:block;background:#000}
+#wrap{position:relative;background:#000;width:50vw;height:50vh}
+#s{width:100%;height:100%;object-fit:contain;display:block;background:#000}
 #wrap:fullscreen,#wrap:-webkit-full-screen{width:100vw;height:100vh}
 #wrap:fullscreen #s,#wrap:-webkit-full-screen #s{width:100%;height:100%;object-fit:contain}
 #hud{position:absolute;left:0;right:0;bottom:0;padding:10px 14px;font-weight:bold;font-size:20px;background:rgba(60,60,60,.7)}
