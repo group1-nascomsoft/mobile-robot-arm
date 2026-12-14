@@ -68,7 +68,44 @@ void driveMotors(int joyY, int joyX, bool ramp = true) {
     ledcWrite(PIN_ENB, 0);
   }
 }
+// Direct PWM control for autonomous visual servoing (uses the same slew-rate ramp for liquid safety)
+void driveChassisPWM(int speedForward, int speedTurn, bool ramp = true) {
+  int leftMotor  = constrain(speedForward + speedTurn, -DRIVE_MAX_PWM, DRIVE_MAX_PWM);
+  int rightMotor = constrain(speedForward - speedTurn, -DRIVE_MAX_PWM, DRIVE_MAX_PWM);
 
+  if (abs(leftMotor) < 30)  leftMotor = 0;
+  if (abs(rightMotor) < 30) rightMotor = 0;
+
+  if (ramp) {
+    leftMotor  = currentLeftPWM  + constrain(leftMotor  - currentLeftPWM,  -DRIVE_SLEW_PER_FRAME, DRIVE_SLEW_PER_FRAME);
+    rightMotor = currentRightPWM + constrain(rightMotor - currentRightPWM, -DRIVE_SLEW_PER_FRAME, DRIVE_SLEW_PER_FRAME);
+  }
+
+  currentLeftPWM  = leftMotor;
+  currentRightPWM = rightMotor;
+
+  if (leftMotor > 0) {
+    digitalWrite(PIN_IN1, HIGH); digitalWrite(PIN_IN2, LOW);
+    ledcWrite(PIN_ENA, leftMotor);
+  } else if (leftMotor < 0) {
+    digitalWrite(PIN_IN1, LOW);  digitalWrite(PIN_IN2, HIGH);
+    ledcWrite(PIN_ENA, -leftMotor);
+  } else {
+    digitalWrite(PIN_IN1, LOW);  digitalWrite(PIN_IN2, LOW);
+    ledcWrite(PIN_ENA, 0);
+  }
+
+  if (rightMotor > 0) {
+    digitalWrite(PIN_IN3, HIGH); digitalWrite(PIN_IN4, LOW);
+    ledcWrite(PIN_ENB, rightMotor);
+  } else if (rightMotor < 0) {
+    digitalWrite(PIN_IN3, LOW);  digitalWrite(PIN_IN4, HIGH);
+    ledcWrite(PIN_ENB, -rightMotor);
+  } else {
+    digitalWrite(PIN_IN3, LOW);  digitalWrite(PIN_IN4, LOW);
+    ledcWrite(PIN_ENB, 0);
+  }
+}
 void stopMotors() { driveMotors(2048, 2048, false); }   // immediate, no ramp
 
 void driveInit() {                        // set the pins, then make sure the wheels are stopped

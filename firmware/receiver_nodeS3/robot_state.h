@@ -58,6 +58,7 @@ enum MacroState {
   // ---- auto mode (Button A): PICK_ALIGN ... PICK_TIMEOUT_SHOULDER, in this order ----
   PICK_ALIGN,
   AUTO_SEARCH,
+  AUTO_DRIVE,      // Drive chassis toward distant target until within arm reach
   AUTO_CENTER,
   PICK_LOWER,
   PICK_GRAB,
@@ -80,6 +81,7 @@ int   searchLegs = 0;                // limit-to-limit passes done
 unsigned long autoStartTime = 0;
 unsigned long autoCenterStart = 0;
 unsigned long autoLostStart = 0;     // when the target was first unseen while centring (0 = seen)
+unsigned long autoDriveLostStart = 0; // when the target was first unseen while driving (0 = seen)
 uint32_t autoSeenMsgs = 0;           // camera line counter value already used for centring
 int   autoCenterCount = 0;
 bool  autoCentered = false;
@@ -116,6 +118,7 @@ const char *macroName(MacroState st) {
     case SAFE_WAKE_GLIDE_REST: return "WAKE2";
     case PICK_ALIGN: return "A-LEVEL";
     case AUTO_SEARCH: return "A-SEARCH";
+    case AUTO_DRIVE: return "A-DRIVE";
     case AUTO_CENTER: return "A-CENTRE";
     case PICK_LOWER: return "A-LOWER";
     case PICK_GRAB: return "A-GRAB";

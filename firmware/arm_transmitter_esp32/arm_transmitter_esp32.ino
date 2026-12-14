@@ -29,8 +29,7 @@ uint8_t receiverMacAddress[] = {0xEC, 0xDA, 0x3B, 0x55, 0xFA, 0xC0};
 
 #define WIFI_FIXED_CHANNEL 1
 #define TX_INTERVAL_MS     20    // 50 Hz target send rate
-#define TX_ACK_TIMEOUT_MS  100    // Prevents queue buildup if RX is offline
-#define TX_MAX_CONSEC_FAILS 20   // 20 * 20 ms = 400 ms tolerance before declaring disconnect
+#define TX_ACK_TIMEOUT_MS  45    // Prevents queue buildup if RX is offline
 #define JOY_DEADZONE_LOW   1800
 #define JOY_DEADZONE_HIGH  2300
 
@@ -113,7 +112,8 @@ uint16_t readJoy(int pin) {
 bool setupRadio() {
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
-  WiFi.setTxPower(WIFI_POWER_15dBm); // Lowered from 19.5 dBm to prevent 3.3V brownouts during TX bursts
+  esp_wifi_set_ps(WIFI_PS_NONE);
+  WiFi.setTxPower(WIFI_POWER_19_5dBm);
   esp_wifi_set_channel(WIFI_FIXED_CHANNEL, WIFI_SECOND_CHAN_NONE);
 
   esp_now_deinit();   // harmless if not initialised yet
@@ -122,20 +122,6 @@ bool setupRadio() {
     return false;
   }
 
-  esp_now_register_send_cb(onDataSent);
-
-  memset(&peerInfo, 0, sizeof(peerInfo));
-  memcpy(peerInfo.peer_addr, receiverMacAddress, 6);
-  peerInfo.channel = WIFI_FIXED_CHANNEL;
-  peerInfo.ifidx = WIFI_IF_STA;
-  peerInfo.encrypt = false;
-
-  if (esp_now_add_peer(&peerInfo) != ESP_OK) {
-    Serial.println("[TX ERROR] Failed to add ESP32-S3 Receiver peer! Will retry...");
-    return false;
-  }
-  return true;
-}
   esp_now_register_send_cb(onDataSent);
 
   memset(&peerInfo, 0, sizeof(peerInfo));
@@ -297,7 +283,7 @@ void loop() {
     }
   }
 
-  bool isConnected = (consecutiveFails < TX_MAX_CONSEC_FAILS && okPacketCount > 0);
+  bool isConnected = (consecutiveFails < 8 && okPacketCount > 0);
   if (isConnected != wasConnected) {
     wasConnected = isConnected;
     Serial.printf("\n>>> [TX LINK STATUS] %s <<<\n",

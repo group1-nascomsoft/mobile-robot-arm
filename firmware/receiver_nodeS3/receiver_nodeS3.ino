@@ -176,9 +176,11 @@ void loop() {
 
   handleMacros(pkt.modeArm != 0, pkt.btnA != 0, pkt.btnB != 0, false, armRequested, stickActive, now);
 
-  // Wheels never move while a macro or the wake sequence is running
+// Wheels never move while a macro or the wake sequence is running, EXCEPT during AUTO_DRIVE
   if (currentMacroState != IDLE) {
-    stopMotors();
+    if (currentMacroState != AUTO_DRIVE) {
+      stopMotors();
+    }
     return;
   }
 

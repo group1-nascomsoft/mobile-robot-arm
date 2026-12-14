@@ -243,19 +243,32 @@ void drawOverlay(camera_fb_t *fb, const Blob &b) {
 }
 
 // =====================================================================
-// UART to the S3
+// UART to the S3  -  ASCII $R,found,ex,ey,area10,seq,locked,ratio,dz*XX
 // =====================================================================
 void sendVision() {
   static uint8_t seq = 0;
-  VisionPacket p;
-  p.start = VISION_START;
-  p.seq   = seq++;
-  p.flags = (g_tracked ? VISION_FLAG_TRACKED : 0) | (g_locked ? VISION_FLAG_LOCKED : 0);
-  p.errX  = g_tracked ? (int16_t)lroundf(g_errX) : 0;
-  p.errY  = g_tracked ? (int16_t)lroundf(g_errY) : 0;
-  p.area10 = g_tracked ? (uint16_t)lroundf(g_area * 10.0f) : 0;
-  p.crc   = visionCrc(p);
-  Serial2.write((const uint8_t *)&p, sizeof(p));
+
+  int found  = g_tracked ? 1 : 0;
+  // Convert pixel offsets into thousandths of the half-frame (320x240 -> half-frame is 160x120)
+  float halfW = (FRAME_SIZE == FRAMESIZE_QQVGA) ? 80.0f : 160.0f;
+  float halfH = (FRAME_SIZE == FRAMESIZE_QQVGA) ? 60.0f : 120.0f;
+  int ex     = g_tracked ? (int)lroundf((g_errX / halfW) * 1000.0f) : 0;
+  int ey     = g_tracked ? (int)lroundf((g_errY / halfH) * 1000.0f) : 0;
+  int area10 = g_tracked ? (int)lroundf(g_area * 10.0f) : 0;
+  int locked = (g_tracked && g_locked) ? 1 : 0;
+  int ratio  = (g_tracked && targetArea > 0.01f) ? (int)lroundf((g_area / targetArea) * 100.0f) : 0;
+  int dz     = 9999; // 9999 = uncalibrated marker; S3 uses ratio >= CAM_STOP_RATIO (90)
+
+  char body[64];
+  int len = snprintf(body, sizeof(body), "R,%d,%d,%d,%d,%u,%d,%d,%d",
+                     found, ex, ey, area10, (unsigned)seq++, locked, ratio, dz);
+
+  uint8_t sum = 0;
+  for (int i = 0; i < len; i++) sum ^= (uint8_t)body[i];
+
+  char line[72];
+  snprintf(line, sizeof(line), "$%s*%02X\n", body, sum);
+  Serial2.print(line);
 }
 
 // =====================================================================

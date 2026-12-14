@@ -79,7 +79,7 @@
 
 // ==================== 4WD DRIVE ====================
 #define DRIVE_MIN_PWM              135     // Breakaway floor (the wheels do not turn below this)
-#define DRIVE_MAX_PWM              150     // [NEW] was 255. Lower = slower top speed while carrying liquid
+#define DRIVE_MAX_PWM              170     // [NEW] was 255. Lower = slower top speed while carrying liquid
 #define DRIVE_SLEW_PER_FRAME       8       // [NEW] wheel speed changes at most this much per 20 ms (no sudden jolts)
 #define JOY_DEADZONE_LOW           1848    // Matches sender centered deadband
 #define JOY_DEADZONE_HIGH          2248
@@ -128,6 +128,17 @@
 #define SEARCH_MAX_LEGS          2       // limit-to-limit passes before giving up (2 = whole range once)
 #define AUTO_CENTER_TIMEOUT_MS   8000    // centring must finish within this
 #define AUTO_TOTAL_TIMEOUT_MS    90000   // whole auto run, then retreat
+
+// ==================== AUTO DRIVE-TO-TARGET (before arm pick) ====================
+#define AUTO_DRIVE_PWM_FWD       150     // Gentle forward PWM (just above DRIVE_MIN_PWM = 135)
+#define AUTO_DRIVE_PWM_TURN_MAX  15      // Max steering differential while driving forward (FWD - this must stay >= DRIVE_MIN_PWM so the slow wheel still turns)
+#define AUTO_DRIVE_PWM_PIVOT     140     // Pivot-in-place wheel speed (must be >= DRIVE_MIN_PWM, else the wheels just whine)
+#define AUTO_DRIVE_PIVOT_ENTER   350     // |error| above this: stop and pivot on the spot
+#define AUTO_DRIVE_PIVOT_EXIT    200     // |error| below this: resume driving forward (hysteresis, no chatter)
+#define AUTO_DRIVE_KP_TURN       0.08f   // Steering gain from camEx (permille -> PWM)
+#define AUTO_DRIVE_STOP_DZ_MM    140     // Calibrated: stop driving & switch to arm pick when <= 140 mm away
+#define AUTO_DRIVE_STOP_AREA     45      // Uncalibrated fallback: stop driving when area10 >= 45 (4.5% of frame)
+#define AUTO_DRIVE_LOST_MS       1200    // If target disappears while driving -> stop wheels & re-search
 
 // ==================== VISION-GUIDED PICK ("stop and look") ====================
 #define CAM_LOCK_MSGS            3       // consecutive fresh "locked" lines needed before the gripper closes

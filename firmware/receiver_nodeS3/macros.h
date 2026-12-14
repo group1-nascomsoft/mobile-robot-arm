@@ -38,6 +38,28 @@ void abortMacroHold() {
   }
 }
 
+bool targetWithinArmReach() {
+  if (camCalibrated()) {
+    return camDz <= AUTO_DRIVE_STOP_DZ_MM;
+  }
+  return (camArea >= AUTO_DRIVE_STOP_AREA) || (camRatio >= 75);
+}
+
+bool autoDrivePivoting = false;      // true while the chassis is pivoting on the spot (AUTO_DRIVE hysteresis)
+
+// Restart the base sweep from wherever the base is now: full budget of legs, nearer limit first
+void resetSearchSweep() {
+  searchLegs = 0;
+  searchDir = ((angleBase - SEARCH_MIN_DEG) <= (SEARCH_MAX_DEG - angleBase)) ? -1 : 1;
+}
+
+void startAutoDrive(unsigned long now) {
+  autoDriveLostStart = 0;
+  autoDrivePivoting = false;
+  // Gently return base toward centre (90 deg) while steering with the chassis
+  currentMacroState = AUTO_DRIVE;
+}
+
 // Start centring the base on the target
 void startCenter(unsigned long now) {
   autoCenterStart = now;
@@ -168,15 +190,18 @@ void handleMacros(bool modeArm, bool btnA, bool btnB, bool btnC, bool armRequest
       if (angleBase == baseHomeDeg && angleShoulder == PICK_ALIGN_SHOULDER &&
           angleElbow == PICK_ALIGN_ELBOW && fabsf(angleWristP - targetWristPitch) < 0.1f &&
           angleWristR == READY_WRIST_R_DEG && angleGripper == GRIPPER_OPEN_ANGLE) {
-        searchLegs = 0;
-        // sweep to the NEARER limit first, then across to the other one
-        searchDir = ((angleBase - SEARCH_MIN_DEG) <= (SEARCH_MAX_DEG - angleBase)) ? -1 : 1;
+        resetSearchSweep();                      // sweep to the NEARER limit first, then across to the other one
         if (camFresh(now) && camFoundStreak >= SEARCH_FOUND_MSGS) {
-          logPrint("[AUTO] Target already in view. Centring...\n");
-          startCenter(now);
+          if (targetWithinArmReach()) {
+            logPrint("[AUTO] Target within arm reach. Centring...\n");
+            startCenter(now);
+          } else {
+            logPrint("[AUTO] Target spotted at distance. Driving closer...\n");
+            startAutoDrive(now);
+          }
         } else {
-          logPrint("[AUTO] Searching: sweeping the base...\n");
-          currentMacroState = AUTO_SEARCH;
+          logPrint("[AUTO] Level. Searching for the red target...\n");
+          currentMacroState = AUTO_SEARCH;       // [FIX] this transition was missing: auto mode stalled in A-LEVEL
         }
       }
       break;
@@ -188,8 +213,13 @@ void handleMacros(bool modeArm, bool btnA, bool btnB, bool btnC, bool armRequest
         break;
       }
       if (camFresh(now) && camFoundStreak >= SEARCH_FOUND_MSGS) {
-        logPrint("[AUTO] Target found. Centring...\n");
-        startCenter(now);
+        if (targetWithinArmReach()) {
+          logPrint("[AUTO] Target within arm reach. Centring...\n");
+          startCenter(now);
+        } else {
+          logPrint("[AUTO] Target spotted at distance. Driving closer...\n");
+          startAutoDrive(now);
+        }
         break;
       }
       float limit = (searchDir > 0) ? SEARCH_MAX_DEG : SEARCH_MIN_DEG;
@@ -206,7 +236,58 @@ void handleMacros(bool modeArm, bool btnA, bool btnB, bool btnC, bool armRequest
       }
       break;
     }
+    case AUTO_DRIVE: {
+      if (now - autoStartTime > AUTO_TOTAL_TIMEOUT_MS) {
+        stopMotors();
+        pickRetreat("[AUTO] Time limit reached while driving. Lifting to rest...\n", now);
+        break;
+      }
 
+      if (!camFresh(now)) {
+        // Stop moving immediately if target vanishes so we don't drive blind
+        stopMotors();
+        if (autoDriveLostStart == 0) autoDriveLostStart = now;
+        if (now - autoDriveLostStart >= AUTO_DRIVE_LOST_MS) {
+          logPrint("[AUTO] Target lost while driving. Resuming sweep search...\n");
+          autoDriveLostStart = 0;
+          resetSearchSweep();
+          currentMacroState = AUTO_SEARCH;
+        }
+        break;
+      }
+      autoDriveLostStart = 0;
+
+      // Check if we have arrived close enough for the arm to take over
+      if (targetWithinArmReach()) {
+        stopMotors();
+        logPrint("[AUTO] Reached target range! Switching to arm centring & pickup...\n");
+        startCenter(now);
+        break;
+      }
+
+      // Smoothly bring the arm base back toward 90 deg so the chassis points straight at the target
+      angleBase = approachAngle(angleBase, READY_BASE_DEG, CAM_TRACK_STEP_DEG);
+      pcaSetServoAngle(CH_SERVO_BASE, angleBase);
+      syncManualTargetsToAngles();
+
+      // Combine base offset and camera horizontal error (camEx) to steer the chassis
+      float baseOffsetErr = (READY_BASE_DEG - angleBase) * 8.0f;
+      float totalErr = (float)camEx + baseOffsetErr;
+      // Pivot on the spot when far off-axis (with hysteresis), otherwise drive forward and steer gently.
+      // Every non-zero wheel command stays at or above DRIVE_MIN_PWM, otherwise the wheels do not turn.
+      int errAbs = abs((int)totalErr);
+      if (!autoDrivePivoting && errAbs > AUTO_DRIVE_PIVOT_ENTER) autoDrivePivoting = true;
+      if ( autoDrivePivoting && errAbs < AUTO_DRIVE_PIVOT_EXIT)  autoDrivePivoting = false;
+
+      if (autoDrivePivoting) {
+        driveChassisPWM(0, (totalErr > 0) ? AUTO_DRIVE_PWM_PIVOT : -AUTO_DRIVE_PWM_PIVOT);
+      } else {
+        int turnPwm = constrain((int)(totalErr * AUTO_DRIVE_KP_TURN),
+                                -AUTO_DRIVE_PWM_TURN_MAX, AUTO_DRIVE_PWM_TURN_MAX);
+        driveChassisPWM(AUTO_DRIVE_PWM_FWD, turnPwm);
+      }
+      break;
+    }
     case AUTO_CENTER: {
       if (now - autoStartTime > AUTO_TOTAL_TIMEOUT_MS) {
         pickRetreat("[AUTO] Time limit reached. Lifting to rest...\n", now);
@@ -221,6 +302,7 @@ void handleMacros(bool modeArm, bool btnA, bool btnB, bool btnC, bool armRequest
         if (now - autoLostStart >= PICK_LOST_RETREAT_MS) {
           logPrint("[AUTO] Target lost while centring. Searching again...\n");
           autoLostStart = 0;
+          resetSearchSweep();
           currentMacroState = AUTO_SEARCH;
         }
         break;
